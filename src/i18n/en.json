@@ -1,0 +1,13 @@
+{
+  "%n core(s)": { "one": "%n core", "other": "%n cores" },
+  "%n host(s)": { "one": "%n host", "other": "%n hosts" },
+  "%n subfolder(s)": { "one": "%n subfolder", "other": "%n subfolders" },
+  "%n session(s)": { "one": "%n session", "other": "%n sessions" },
+  "%n session(s) open": { "one": "%n session open", "other": "%n sessions open" },
+  "%n favorite(s)": { "one": "%n favorite", "other": "%n favorites" },
+  "connected %n min": { "one": "connected %n min", "other": "connected %n min" },
+  "Exported %n RDP hosts as .rdp files.": { "one": "Exported %n RDP host as a .rdp file.", "other": "Exported %n RDP hosts as .rdp files." },
+  "Imported %n new hosts.": { "one": "Imported %n new host.", "other": "Imported %n new hosts." },
+  "That folder already has Ji connections (%n hosts).": { "one": "That folder already has Ji connections (%n host).", "other": "That folder already has Ji connections (%n hosts)." },
+  "Move your %n hosts there? Ji then keeps them only there.": { "one": "Move your %n host there? Ji then keeps it only there.", "other": "Move your %n hosts there? Ji then keeps them only there." }
+}

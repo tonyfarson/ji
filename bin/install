@@ -1,0 +1,13 @@
+#!/bin/sh
+# Builds the package from the committed tree (uncommitted changes are left
+# out) and installs it. makepkg -s checks the clients Ji
+# hands connections to (OpenSSH, FreeRDP, libvncserver, virt-viewer, libsecret) and
+# installs only the ones that are missing.
+set -eu
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+cd "$ROOT/pkgbuild"
+# The tarball makepkg would download at a release, made from the committed tree.
+ver=$(sed -n 's/^pkgver=//p' PKGBUILD)
+git -C "$ROOT" archive --format=tar.gz --prefix="ji-$ver/" -o "$ROOT/pkgbuild/ji-$ver.tar.gz" HEAD
+exec makepkg -fsi --cleanbuild "$@"

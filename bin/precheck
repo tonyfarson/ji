@@ -1,0 +1,154 @@
+#!/bin/sh
+# Ji's security precheck: Gate 1 of the release security gate, run on the
+# committed tree before every release. Any FAIL stops the release.
+#
+#   bin/precheck           every check
+#
+# Tools (all in Arch's official repositories): gitleaks shellcheck ruff bandit
+# clang (clang-tidy) cppcheck qt6-declarative (qmllint) namcap arch-audit
+# pkgconf. Private names (hosts, people) are never written in this public
+# file: they come one per line from $JI_PRIVATE_NAMES, by default
+# ~/.config/ji-dev/private-names, on the machine that runs the check.
+set -u
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+cd "$ROOT" || exit 1
+fails=0
+pass() { printf 'PASS  %s\n' "$1"; }
+fail() { printf 'FAIL  %s\n' "$1"; fails=$((fails + 1)); }
+note() { printf '      %s\n' "$1"; }
+need() { command -v "$1" >/dev/null 2>&1 || { fail "$1 is not installed"; return 1; }; }
+
+# The committed tree only: build leftovers and uncommitted edits don't count.
+if [ -n "$(git status --porcelain)" ]; then
+    fail "the tree has uncommitted changes (commit first; the check reads the commit)"
+fi
+TREE="$(mktemp -d)"
+trap 'rm -rf "$TREE"' EXIT
+git archive HEAD | tar -x -C "$TREE"
+
+# 1. Secrets, in the tree and in the whole history.
+if need gitleaks; then
+    if gitleaks dir "$TREE" --no-banner --redact >/dev/null 2>&1 \
+       && gitleaks git . --log-opts=--all --no-banner --redact >/dev/null 2>&1; then
+        pass "gitleaks: no secrets in the tree or the history"
+    else
+        fail "gitleaks found something (run: gitleaks git . --log-opts=--all -v --redact)"
+    fi
+fi
+
+# 2. Known-vulnerable dependencies: Ji's direct dependencies against the Arch
+# security tracker. (osv-scanner checks the AppImage's bundled libraries.)
+if need arch-audit; then
+    deps=$(sed -n "/^depends=(/,/)/p" pkgbuild/PKGBUILD | grep -o "'[^']*'" | tr -d "'")
+    audit=$(arch-audit 2>/dev/null)
+    hits=""
+    for d in $deps; do
+        printf '%s\n' "$audit" | grep -q "^$d " && hits="$hits $d"
+    done
+    if [ -z "$hits" ]; then pass "arch-audit: no direct dependency is affected"; else fail "arch-audit: affected:$hits"; fi
+fi
+
+# 3. Shell scripts. PKGBUILD variables are read by makepkg, hence the three exclusions.
+if need shellcheck; then
+    if shellcheck bin/build bin/install bin/test bin/precheck scripts/ji-askpass \
+       && shellcheck -s bash -e SC2034,SC2154,SC2164 pkgbuild/PKGBUILD; then
+        pass "shellcheck"
+    else
+        fail "shellcheck"
+    fi
+fi
+
+# 4. Python (bin/i18n).
+if need ruff && need bandit; then
+    if ruff check -q bin/i18n && bandit -q -ll bin/i18n >/dev/null; then pass "ruff, bandit"; else fail "ruff or bandit (bin/i18n)"; fi
+fi
+
+# 5. C++: clang-tidy's security checks and cppcheck, on Ji's own code.
+if need clang-tidy && need cppcheck && need pkg-config; then
+    [ -d build ] || ./bin/build >/dev/null
+    flags="-I. -Ibuild -fPIC -std=gnu++17 $(pkg-config --cflags Qt6Quick Qt6QuickControls2 Qt6DBus Qt6Network freerdp3 winpr3 libvncclient)"
+    checks='-*,clang-analyzer-*,bugprone-*,cert-*,-bugprone-easily-swappable-parameters,-bugprone-narrowing-conversions,-cert-err58-cpp'
+    tidy=$(for f in src/*.cpp; do
+        # shellcheck disable=SC2086 # the flags are words
+        clang-tidy -quiet --header-filter='src/.*' --checks="$checks" "$f" -- $flags 2>/dev/null
+    done | grep -E '^src/.*(warning|error):')
+    if [ -z "$tidy" ]; then pass "clang-tidy"; else fail "clang-tidy"; printf '%s\n' "$tidy" | head -20; fi
+    if cppcheck --quiet --enable=warning --error-exitcode=1 --library=qt --std=c++17 src/*.cpp; then
+        pass "cppcheck"
+    else
+        fail "cppcheck"
+    fi
+fi
+
+# 6. QML.
+QMLLINT=/usr/lib/qt6/bin/qmllint
+if [ -x "$QMLLINT" ]; then
+    errors=$("$QMLLINT" src/*.qml 2>&1 | grep -c '^Error')
+    if [ "$errors" -eq 0 ]; then pass "qmllint: no errors"; else fail "qmllint: $errors errors"; fi
+else
+    fail "qmllint is not installed (qt6-declarative)"
+fi
+
+# 7. Tests and translations.
+log="$TREE/.tests.log"
+# shellcheck disable=SC2065 # bin/test is Ji's test script, not test(1)
+if ./bin/test >"$log" 2>&1; then
+    pass "tests and translations"
+else
+    fail "tests or translations"; tail -5 "$log"
+fi
+
+# 8. Private names, home paths and private addresses in the committed tree.
+names="${JI_PRIVATE_NAMES:-$HOME/.config/ji-dev/private-names}"
+# (Made-up 10.x addresses in tests are fine; 192.168.x is what real home networks use.)
+private=$(grep -rnIE '/home/[a-z_][a-z0-9_-]*/|192\.168\.[0-9]+\.[0-9]+' "$TREE" \
+          | grep -v '/home/me' | sed "s|$TREE/||")
+# Public links the developer chose may name a private word; only the exact
+# link is allowed, so a machine name under the same domain still fails.
+public_ok='"https://farsononline.com"'
+if [ -s "$names" ]; then
+    private="$private$(grep -rnIiwF -f "$names" "$TREE" | sed "s|$TREE/||" \
+                       | sed "s|$public_ok|\"public-link\"|g" | grep -iwF -f "$names")"
+else
+    note "no private names list at $names: only paths and addresses checked"
+fi
+if [ -z "$private" ]; then pass "no private names, home paths or addresses"; else fail "private text in the tree"; printf '%s\n' "$private" | head -20; fi
+
+# 9. Fixed colors in UI code (Omarchy theme rule). Icons are tinted at run time.
+# theme.color("red") is a palette slot of the theme, not a fixed color.
+# "transparent" is no color at all.
+colors=$(grep -nE '"#[0-9A-Fa-f]{3,8}"|color: *"[a-z]+"' src/*.qml | grep -v '"transparent"' | grep -vE '^\S+:[0-9]+:\s*//')
+if [ -z "$colors" ]; then pass "no fixed colors in QML"; else fail "fixed colors in QML"; printf '%s\n' "$colors" | head -10; fi
+
+# 10. The package: built from the commit in makepkg's own folder, then namcap
+# and the hardening flags of the binary inside it.
+if need namcap && need makepkg; then
+    ver=$(sed -n 's/^pkgver=//p' pkgbuild/PKGBUILD)
+    PKG="$(mktemp -d)"
+    cp -r pkgbuild/. "$PKG/"
+    git archive --format=tar.gz --prefix="ji-$ver/" -o "$PKG/ji-$ver.tar.gz" HEAD
+    if (cd "$PKG" && makepkg -f --cleanbuild --nodeps >/dev/null 2>&1); then
+        file=$(find "$PKG" -maxdepth 1 -name "ji-$ver-*-x86_64.pkg.tar.zst" | head -1)
+        errs=$( (namcap "$PKG/PKGBUILD"; namcap "$file") 2>&1 | grep ' E: ')
+        if [ -z "$errs" ]; then pass "namcap: no errors"; else fail "namcap"; printf '%s\n' "$errs"; fi
+        bin="$PKG/pkg/ji/usr/bin/ji"
+        now=$(readelf -dW "$bin" | grep -cE 'BIND_NOW|FLAGS_1.*NOW')
+        relro=$(readelf -lW "$bin" | grep -c GNU_RELRO)
+        pie=$(readelf -hW "$bin" | grep -c 'DYN')
+        ibt=$(readelf -nW "$bin" | grep -c IBT)
+        canary=$(readelf -sW --dyn-syms "$bin" | grep -c __stack_chk_fail)
+        if [ "$now" -gt 0 ] && [ "$relro" -gt 0 ] && [ "$pie" -gt 0 ] && [ "$ibt" -gt 0 ] && [ "$canary" -gt 0 ]; then
+            pass "hardening: PIE, full RELRO, stack protector, CET"
+        else
+            fail "hardening: now=$now relro=$relro pie=$pie ibt=$ibt canary=$canary"
+        fi
+    else
+        fail "makepkg could not build the package"
+    fi
+    rm -rf "$PKG"
+fi
+
+echo
+if [ "$fails" -eq 0 ]; then echo "Precheck passed."; else echo "Precheck: $fails failed."; fi
+[ "$fails" -eq 0 ]

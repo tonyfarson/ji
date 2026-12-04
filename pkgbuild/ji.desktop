@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ji
+Comment=Remote desktop and SSH manager
+Exec=ji
+Icon=ji
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=table;rdp;ssh;vnc;spice;remote;
+StartupWMClass=ji

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Ji's SSH_ASKPASS helper (see ssh(1)). ssh runs it with its prompt as $1.
+# It answers only the password prompt of the host Ji is connecting to, with
+# the password saved in the desktop keyring. Any other prompt (a new host
+# key, a key passphrase, a jump host) gets no answer.
+host=$JI_ASKPASS_HOST
+user=$JI_ASKPASS_USER
+[ -n "$host" ] || exit 1
+if [ -n "$user" ]; then
+    case $1 in "$user@$host's password: ") ;; *) exit 1 ;; esac
+else
+    case $1 in *"@$host's password: ") ;; *) exit 1 ;; esac
+fi
+exec secret-tool lookup service ji protocol ssh host "$host" user "$user"

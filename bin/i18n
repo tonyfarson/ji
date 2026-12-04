@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Ji's translation tool (0.9).
+
+  bin/i18n list               every source string, one per line (plurals marked)
+  bin/i18n check              check every catalog in src/i18n against the code:
+                              missing or stale strings, plural forms, placeholders
+  bin/i18n missing <lang>     the strings a catalog lacks, as a JSON object to fill
+
+Strings come from qsTr("…") in src/*.qml and tr("…") in src/*.cpp. A counted
+string (qsTr("%n …", "", n)) is translated as an object of CLDR plural forms.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "src"
+I18N = SRC / "i18n"
+
+# The plural forms each language needs; must match Translator::pluralCategory.
+FORMS = {
+    "other": {"ja", "ko", "zh-CN", "zh-TW", "th", "vi", "id", "ms"},
+    "one other": {"hi", "bn", "fa", "si", "fil", "is", "en", "de", "nl", "sv", "da", "no", "fi", "et",
+                  "el", "bg", "hu", "tr", "uz", "sw", "ta", "ur"},
+    "one many other": {"fr", "pt-BR", "ca", "es-MX", "it", "pt"},
+    "one few other": {"cs", "sk", "hr", "sr", "lt", "ro"},
+    "one few many": {"pl", "ru", "uk"},
+    "one two few other": {"sl"},
+    "zero one other": {"lv"},
+    "zero one two few many other": {"ar"},
+    "one two other": {"he"},
+    "one two few many other": {"ga"},
+}
+
+def forms_for(lang):
+    for forms, langs in FORMS.items():
+        if lang in langs:
+            return forms.split()
+    return ["one", "other"]
+
+LITERAL = r'"((?:[^"\\]|\\.)*)"'
+QML_CALL = re.compile(r'\bqsTr\(\s*' + LITERAL + r'(\s*,\s*"[^"]*"\s*,)?')
+CPP_CALL = re.compile(r'(?<![A-Za-z_])tr\(\s*' + LITERAL + r'(\s*,\s*"[^"]*"\s*,)?')
+
+def unescape(s):
+    return json.loads('"' + s + '"')
+
+def source_strings():
+    found = {}
+    for path, pattern in [(p, QML_CALL) for p in sorted(SRC.glob("*.qml"))] + \
+                         [(p, CPP_CALL) for p in sorted(SRC.glob("*.cpp"))]:
+        for m in pattern.finditer(path.read_text(encoding="utf-8")):
+            text = unescape(m.group(1))
+            plural = m.group(2) is not None and "%n" in text
+            found[text] = found.get(text, False) or plural
+    return found
+
+def placeholders(s):
+    return sorted(re.findall(r"%(?:\d+|n)", s))
+
+# Files whose strings may still be missing from the catalogs: they show in
+# English until translated. Each entry is a recorded decision with an end date.
+#   ManualPage.qml: the 1.0 manual ships in English; translated in 1.0.1
+#   (Tony, 2026-12-04).
+PENDING = {"ManualPage.qml"}
+
+def pending_strings():
+    found = set()
+    for name in PENDING:
+        path = SRC / name
+        if path.exists():
+            for m in QML_CALL.finditer(path.read_text(encoding="utf-8")):
+                found.add(unescape(m.group(1)))
+    return found
+
+def check():
+    src = source_strings()
+    pending = pending_strings() - {t for p in SRC.glob("*.qml") if p.name not in PENDING
+                                   for t in (unescape(m.group(1)) for m in QML_CALL.finditer(p.read_text(encoding="utf-8")))}
+    if pending:
+        print(f"{len(pending)} string(s) from {', '.join(sorted(PENDING))} may stay in English for now")
+    bad = 0
+    for path in sorted(I18N.glob("*.json")):
+        lang = path.stem
+        cat = json.loads(path.read_text(encoding="utf-8"))
+        problems = []
+        for text, plural in src.items():
+            if lang == "en" and not plural:
+                continue          # English needs only its plural forms
+            if text not in cat:
+                if text not in pending:
+                    problems.append(f"missing: {text!r}")
+                continue
+            value = cat[text]
+            if plural:
+                if not isinstance(value, dict):
+                    problems.append(f"needs plural forms: {text!r}")
+                    continue
+                for f in forms_for(lang):
+                    if f not in value:
+                        problems.append(f"plural form {f!r} missing: {text!r}")
+                values = list(value.values())
+            else:
+                if not isinstance(value, str):
+                    problems.append(f"should be a plain string: {text!r}")
+                    continue
+                values = [value]
+            want = [p for p in placeholders(text) if p != "%n"]
+            for v in values:
+                have = [p for p in placeholders(v) if p != "%n"]
+                if have != want:
+                    problems.append(f"placeholders {want} became {have}: {text!r}")
+        for text in cat:
+            if text not in src:
+                problems.append(f"stale (no longer in the code): {text!r}")
+        if problems:
+            bad += 1
+            print(f"{lang}: {len(problems)} problem(s)")
+            for p in problems[:20]:
+                print("   ", p)
+            if len(problems) > 20:
+                print(f"    … and {len(problems) - 20} more")
+    qrc = (SRC / "resources.qrc").read_text(encoding="utf-8")
+    for path in sorted(I18N.glob("*.json")):
+        if f'i18n/{path.name}' not in qrc:
+            bad += 1
+            print(f"{path.stem}: not listed in src/resources.qrc, so Ji never loads it")
+    langs = len(list(I18N.glob("*.json")))
+    print(f"{langs} catalog(s), {len(src)} source strings, {bad} with problems")
+    return 1 if bad else 0
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "check"
+    if cmd == "list":
+        for text, plural in source_strings().items():
+            print(("[plural] " if plural else "") + text)
+    elif cmd == "missing" and len(sys.argv) > 2:
+        lang = sys.argv[2]
+        path = I18N / f"{lang}.json"
+        cat = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        out = {}
+        for text, plural in source_strings().items():
+            if text not in cat:
+                out[text] = {f: "" for f in forms_for(lang)} if plural else ""
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+    else:
+        sys.exit(check())
+
+if __name__ == "__main__":
+    main()

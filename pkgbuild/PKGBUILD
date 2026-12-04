@@ -1,0 +1,43 @@
+# Maintainer: Tony Farson <222259944+tonyfarson@users.noreply.github.com>
+pkgname=ji
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Remote desktop and SSH manager that follows the Omarchy theme'
+arch=('x86_64' 'aarch64')
+url='https://github.com/tonyfarson/ji'
+license=('MIT')
+# The clients Ji hands connections to come in as dependencies, so pacman
+# checks for each one and installs only what is missing.
+depends=('qt6-base' 'qt6-declarative' 'qt6-wayland'
+         'openssh'           # SSH
+         'freerdp'           # RDP: the library draws it inside Ji; xfreerdp3 for its own window
+         'libvncserver'      # VNC: libvncclient draws it inside Ji
+         'virt-viewer'       # Spice (remote-viewer)
+         'libsecret'         # secret-tool, for passwords in the keyring
+         'xdg-terminal-exec'  # SSH in its own terminal window
+         'qmltermwidget')     # SSH drawn inside Ji
+makedepends=('gcc' 'make' 'pkgconf')  # pkgconf finds the FreeRDP and libvncclient libraries at build time
+# The release tarball. bin/install makes the same file from the local tree
+# (git archive) for a build before the release exists. The checksum is filled
+# in at each release; a release never ships with SKIP.
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+# Built from the tarball in makepkg's own folder, so the build always gets
+# makepkg's hardening flags and never reuses a build made without them.
+build() {
+  cd "$pkgname-$pkgver"
+  ./bin/build
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 build/ji "$pkgdir/usr/bin/ji"
+  install -Dm755 scripts/ji-askpass "$pkgdir/usr/lib/ji/ji-askpass"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "pkgbuild/icons/ji-$size.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/ji.png"
+  done
+  install -Dm644 pkgbuild/ji.desktop "$pkgdir/usr/share/applications/ji.desktop"
+}

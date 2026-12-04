@@ -1,0 +1,8 @@
+/build/
+/pkgbuild/pkg/
+/pkgbuild/src/
+/pkgbuild/*.pkg.tar.*
+*.pkg.tar.*
+/spikes/*/build/
+/tests/build/
+/pkgbuild/*.tar.gz
