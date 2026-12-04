@@ -1,6 +1,6 @@
 # Ji
 
-A remote desktop and SSH manager for [Omarchy](https://omarchy.org). Keep every
+Ji (jee, from 几, "table") is a remote desktop and SSH manager for [Omarchy](https://omarchy.org). Keep every
 machine you reach in one narrow sidebar, tag and color them, and open any of
 them with one key.
 
